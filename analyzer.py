@@ -1,9 +1,12 @@
 import ast
+import builtins
+import json
 import os
 import re
 import subprocess
 import sys
 import time
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -176,7 +179,9 @@ def load_model(model_path: str | Path = MODEL_PATH) -> tuple[Any, str]:
         # Lazy import keeps --syntax-only and non-ML paths fast.
         import joblib
 
-        loaded_model = joblib.load(path)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            loaded_model = joblib.load(path)
         return loaded_model, "Loaded successfully"
     except Exception as exc:
         return None, f"Could not load model: {type(exc).__name__}: {exc}"
@@ -186,8 +191,47 @@ def load_model(model_path: str | Path = MODEL_PATH) -> tuple[Any, str]:
 # ERROR EXTRACTION & EXPLANATION HELPERS
 # ============================================================
 
+_EXCEPTION_LINE_RE = re.compile(
+    r"^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?::\s*(.*))?$"
+)
+_FRAME_HEADER_RE = re.compile(
+    r'^\s*File "([^"]+)", line (\d+)(?:, in (.+))?$'
+)
+_MARKER_LINE_RE = re.compile(r"^\s+[~^]+\s*$")
+_REPEAT_LINE_RE = re.compile(r"^\s*\[Previous line repeated (\d+) more times\]\s*$")
+
+
+def _extract_exception_pair(text: str) -> tuple[str | None, str | None]:
+    """Parse (ErrorType, message) from the trailing exception line of a traceback."""
+    lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
+    if not lines:
+        return None, None
+
+    for line in reversed(lines):
+        if (
+            _FRAME_HEADER_RE.match(line)
+            or _MARKER_LINE_RE.match("    " + line)
+            or _REPEAT_LINE_RE.match(line)
+            or line.startswith("Traceback (most recent call last):")
+        ):
+            continue
+
+        match = _EXCEPTION_LINE_RE.match(line)
+        if match:
+            exc_name = match.group(1).rsplit(".", 1)[-1]
+            exc_msg = (match.group(2) or "").strip()
+            return exc_name, exc_msg
+        break
+
+    return None, None
+
+
 def extract_error_type(text: str) -> str:
     """Extract the most likely Python exception name from stderr/traceback."""
+    exc_name, _ = _extract_exception_pair(text)
+    if exc_name:
+        return exc_name
+
     for error_type in _KNOWN_ERROR_TYPES:
         if error_type in text:
             return error_type
@@ -197,13 +241,13 @@ def extract_error_type(text: str) -> str:
 
 def extract_error_message(text: str) -> str:
     """Extract the trailing human-readable error message from a traceback."""
+    exc_name, exc_msg = _extract_exception_pair(text)
+    if exc_name is not None:
+        return exc_msg if exc_msg else exc_name
+
     lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
     if not lines:
         return "Unknown error."
-
-    for line in reversed(lines):
-        if ":" in line:
-            return line.split(":", 1)[1].strip()
 
     return lines[-1]
 
@@ -225,6 +269,23 @@ def extract_error_line(text: str, filepath: str = "<string>") -> int | None:
     return None
 
 
+def _paths_match(path_a: str, path_b: str) -> bool:
+    """Return True when two file path strings refer to the same source file."""
+    if path_a == path_b:
+        return True
+    if path_a in ("<string>", "<stdin>") or path_b in ("<string>", "<stdin>"):
+        return False
+
+    pa = Path(path_a)
+    pb = Path(path_b)
+    try:
+        if pa.resolve() == pb.resolve():
+            return True
+    except OSError:
+        pass
+    return pa.name == pb.name
+
+
 def _extract_traceback_frame(
     traceback_text: str,
     filepath: str = "<string>",
@@ -232,17 +293,15 @@ def _extract_traceback_frame(
     """Extract (line_number, marker_line) for the relevant traceback frame."""
     lines = traceback_text.splitlines()
     frames: list[tuple[str, int, str | None]] = []
-    frame_re = re.compile(r'^\s*File "([^"]+)", line (\d+)')
-    marker_re = re.compile(r"^\s+[~^]+\s*$")
 
     idx = 0
     while idx < len(lines):
-        match = frame_re.match(lines[idx])
+        match = _FRAME_HEADER_RE.match(lines[idx])
         if match:
             frame_file = match.group(1)
             frame_line = int(match.group(2))
             marker: str | None = None
-            if idx + 2 < len(lines) and marker_re.match(lines[idx + 2]):
+            if idx + 2 < len(lines) and _MARKER_LINE_RE.match(lines[idx + 2]):
                 marker = lines[idx + 2]
             frames.append((frame_file, frame_line, marker))
         idx += 1
@@ -251,21 +310,8 @@ def _extract_traceback_frame(
         return None, None
 
     if filepath != "<string>":
-        target_path = Path(filepath)
-        target_name = target_path.name
-        try:
-            target_resolved = target_path.resolve()
-        except OSError:
-            target_resolved = target_path
-
         for frame_file, frame_line, marker in reversed(frames):
-            frame_path = Path(frame_file)
-            try:
-                if frame_path.resolve() == target_resolved:
-                    return frame_line, marker
-            except OSError:
-                pass
-            if frame_path.name == target_name:
+            if _paths_match(frame_file, filepath):
                 return frame_line, marker
 
     _, last_line, last_marker = frames[-1]
@@ -328,6 +374,190 @@ def build_code_snippet(
         "error_line": line_number,
         "caret_line": caret_line,
     }
+
+
+def _read_source_cached(
+    frame_file: str,
+    fallback_code: str,
+    fallback_filepath: str,
+    cache: dict[str, str | None],
+) -> str | None:
+    """Resolve source text for a traceback frame file with caching."""
+    if frame_file in cache:
+        return cache[frame_file]
+
+    if fallback_code and (
+        frame_file == fallback_filepath
+        or (fallback_filepath != "<string>" and _paths_match(frame_file, fallback_filepath))
+    ):
+        cache[frame_file] = fallback_code
+        return fallback_code
+
+    if frame_file and not frame_file.startswith("<"):
+        path = Path(frame_file)
+        if path.is_file():
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+                cache[frame_file] = text
+                return text
+            except OSError:
+                pass
+
+    cache[frame_file] = None
+    return None
+
+
+def parse_traceback_frames(
+    traceback_text: str,
+    code: str = "",
+    filepath: str = "<string>",
+    context: int = 1,
+) -> list[dict[str, Any]]:
+    """Parse every frame from a Python traceback in top-to-bottom call order."""
+    if not traceback_text:
+        return []
+
+    lines = traceback_text.splitlines()
+    raw_frames: list[dict[str, Any]] = []
+    idx = 0
+
+    while idx < len(lines):
+        match = _FRAME_HEADER_RE.match(lines[idx])
+        if not match:
+            idx += 1
+            continue
+
+        frame_file = match.group(1)
+        frame_line = int(match.group(2))
+        func_name = (match.group(3) or "<module>").strip()
+        tb_code_lines: list[str] = []
+        marker: str | None = None
+        repeat_count: int | None = None
+
+        lookahead = idx + 1
+        while lookahead < len(lines):
+            candidate = lines[lookahead]
+            if _FRAME_HEADER_RE.match(candidate) or candidate.startswith(
+                "Traceback (most recent call last):"
+            ):
+                break
+            repeat_match = _REPEAT_LINE_RE.match(candidate)
+            if repeat_match:
+                repeat_count = int(repeat_match.group(1))
+                lookahead += 1
+                break
+            if _MARKER_LINE_RE.match(candidate):
+                marker = candidate
+                lookahead += 1
+                continue
+            if candidate.startswith("    "):
+                tb_code_lines.append(candidate[4:])
+                lookahead += 1
+                continue
+            break
+
+        raw_frames.append(
+            {
+                "file": frame_file,
+                "line": frame_line,
+                "function": func_name,
+                "tb_code": tb_code_lines[0] if tb_code_lines else "",
+                "marker": marker,
+                "repeat_count": repeat_count,
+            }
+        )
+        idx = lookahead
+
+    if not raw_frames:
+        return []
+
+    snippet_context = 0 if len(raw_frames) > 8 else context
+    source_cache: dict[str, str | None] = {}
+    parsed: list[dict[str, Any]] = []
+
+    for item in raw_frames:
+        frame_file = item["file"]
+        frame_line = item["line"]
+        marker = item["marker"]
+        source_text = _read_source_cached(frame_file, code, filepath, source_cache)
+
+        snippet: dict[str, Any] | None = None
+        code_line = item["tb_code"].strip()
+
+        if source_text:
+            source_lines = source_text.splitlines()
+            if 1 <= frame_line <= len(source_lines):
+                code_line = source_lines[frame_line - 1].rstrip("\r\n")
+            snippet = build_code_snippet(
+                code=source_text,
+                line_number=frame_line,
+                traceback_marker=marker,
+                context=snippet_context,
+            )
+
+        if snippet is None and item["tb_code"]:
+            caret_line: str | None = None
+            if marker:
+                raw_marker = marker[4:] if marker.startswith("    ") else marker
+                if raw_marker.strip():
+                    caret_line = raw_marker.rstrip()
+            snippet = {
+                "lines": [
+                    {
+                        "line_number": frame_line,
+                        "text": item["tb_code"],
+                        "is_error": True,
+                    }
+                ],
+                "error_line": frame_line,
+                "caret_line": caret_line,
+            }
+
+        short_file = (
+            frame_file
+            if frame_file.startswith("<")
+            else Path(frame_file).name
+        )
+        parsed.append(
+            {
+                "file": frame_file,
+                "short_file": short_file,
+                "line": frame_line,
+                "function": item["function"],
+                "code": code_line.strip(),
+                "code_snippet": snippet,
+                "repeat_count": item["repeat_count"],
+            }
+        )
+
+    return parsed
+
+
+def format_call_path(
+    frames: list[dict[str, Any]],
+    filepath: str | None = None,
+) -> str:
+    """Format a top-to-bottom call path such as 'Line 65 -> Line 45 -> Line 29'."""
+    if not frames:
+        return ""
+
+    same_file = all(
+        (filepath and _paths_match(frame["file"], filepath))
+        or _paths_match(frame["file"], frames[0]["file"])
+        for frame in frames
+    )
+
+    parts: list[str] = []
+    for frame in frames:
+        line_str = f"Line {frame['line']}"
+        if same_file or (filepath and _paths_match(frame["file"], filepath)):
+            parts.append(line_str)
+        else:
+            parts.append(f"{frame['short_file']}:{line_str}")
+        if frame.get("repeat_count"):
+            parts.append(f"[+{frame['repeat_count']} repeats]")
+
+    return " -> ".join(parts)
 
 
 _BLOCK_HEADER_KEYWORDS = (

@@ -79,7 +79,7 @@ AI-Bug-Detective/
 
 1. Clone the repository
 
-git clone https://github.com/soumyarathod-7/AI-BUG-DETECTIVE.git
+git clone https://github.com
 
 2. Open the project folder
 
@@ -178,7 +178,8 @@ The project is under active development. Planned improvements include:
 
 👩‍💻 Developer
 
-Developed by: Soumya Rathod
+Developed by: Shubham Kumar  
+GitHub: [@Shubhamkr108](https://github.com)
 
 AI Bug Detective is an independently developed project currently being expanded with additional debugging and learning capabilities.
 

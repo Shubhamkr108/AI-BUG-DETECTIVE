@@ -8,12 +8,18 @@ version = "1.0.0"
 description = "ML-assisted Python error detection, debugging CLI, and Streamlit assistant"
 readme = "README.md"
 requires-python = ">=3.10"
+authors = [
+    { name = "Shubham Kumar" },
+]
 dependencies = [
     "scikit-learn>=1.9.1",
     "joblib>=1.6.0",
     "streamlit>=1.67.0",
     "streamlit-code-editor>=0.1.22",
 ]
+
+[project.urls]
+Homepage = "https://github.com"
 
 [project.scripts]
 bugscan = "scan:main"

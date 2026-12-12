@@ -8,6 +8,48 @@ It combines Python code execution, error analysis, and Machine Learning-based er
 
 ---
 
+🚀 Quick Start (For Users)
+
+### Option 1: Terminal CLI (`bugscan` — Scan Any Project Folder)
+
+**Case A: Without venv (Global One-Time Install — Recommended)**
+
+Run once in any normal terminal (with no virtual environment active):
+
+```bash
+pip install git+https://github.com/Shubhamkr108/AI-BUG-DETECTIVE.git
+```
+
+Once installed globally, you can open any Python project folder on your system and run `bugscan` directly without activating any environment.
+
+**Case B: Inside a Virtual Environment (`venv`)**
+
+Activate your virtual environment first (`.\venv\Scripts\Activate.ps1` on Windows PowerShell or `source venv/bin/activate` on macOS/Linux), then run:
+
+```bash
+pip install git+https://github.com/Shubhamkr108/AI-BUG-DETECTIVE.git
+```
+
+`bugscan` will be available whenever that `venv` is active.
+
+**CLI Commands (Works in Both Cases):**
+
+- `bugscan` — Scan all `.py` files in the current folder
+- `bugscan app.py` — Scan a single file
+- `bugscan --errors-only` — Show only files with bugs
+- `bugscan --syntax-only` — Instant AST syntax check without running code
+
+### Option 2: Web UI (Streamlit — Visual Code Editor)
+
+```bash
+git clone https://github.com/Shubhamkr108/AI-BUG-DETECTIVE.git
+cd AI-BUG-DETECTIVE
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+---
+
 🚀 Project Overview
 
 Debugging is an essential part of programming, but beginners often struggle to understand error messages and identify the cause of problems in their code.
@@ -79,7 +121,7 @@ AI-Bug-Detective/
 
 1. Clone the repository
 
-git clone https://github.com
+git clone https://github.com/Shubhamkr108/AI-BUG-DETECTIVE.git
 
 2. Open the project folder
 
@@ -179,7 +221,7 @@ The project is under active development. Planned improvements include:
 👩‍💻 Developer
 
 Developed by: Shubham Kumar  
-GitHub: [@Shubhamkr108](https://github.com)
+GitHub: [@Shubhamkr108](https://github.com/Shubhamkr108/AI-BUG-DETECTIVE)
 
 AI Bug Detective is an independently developed project currently being expanded with additional debugging and learning capabilities.
 

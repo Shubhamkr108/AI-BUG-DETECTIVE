@@ -1,0 +1,5 @@
+streamlit==1.67.0
+streamlit-code-editor==0.1.22
+joblib==1.6.0
+scikit-learn==1.9.1
+matplotlib==3.11.2

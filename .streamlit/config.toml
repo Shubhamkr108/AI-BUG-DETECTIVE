@@ -1,0 +1,14 @@
+[theme]
+base = "dark"
+
+primaryColor = "#3b82f6"
+backgroundColor = "#0b0f14"
+secondaryBackgroundColor = "#111720"
+textColor = "#e6edf3"
+
+codeBackgroundColor = "#151d27"
+codeTextColor = "#e6edf3"
+borderColor = "#263241"
+
+font = "sans-serif"
+codeFont = "monospace"
